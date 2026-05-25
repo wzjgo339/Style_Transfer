@@ -1,23 +1,20 @@
 import torch
 import torch.nn as nn
 import torch.optim as optim
-import torchvision.models as models
 import torchvision.transforms as transforms
 from PIL import Image
 import matplotlib.pyplot as plt
 import time
+from utils import gram_matrix
+from style_transfer_model import VGGNet, VGG_LAYERS
 
 class StyleTransferOptimized:
     """优化版风格迁移"""
     
     def __init__(self, device='cuda' if torch.cuda.is_available() else 'cpu'):
         self.device = device
-        self.cnn = models.vgg19(weights=models.VGG19_Weights.IMAGENET1K_V1).features.to(device).eval()
-        
-        # 冻结参数
-        for param in self.cnn.parameters():
-            param.requires_grad = False
-        
+        self.cnn = VGGNet().to(device).eval()
+
         # 图像预处理
         self.transform = transforms.Compose([
             transforms.Resize((512, 512)),
@@ -34,15 +31,22 @@ class StyleTransferOptimized:
         image = tensor.cpu().clone().squeeze(0)
         transforms.ToPILImage()(image).save(path)
         print(f'已保存: {path}')
-    
-    def gram_matrix(self, x):
-        """计算Gram矩阵"""
-        b, c, h, w = x.size()
-        features = x.view(b * c, h * w)
-        return torch.mm(features, features.t()).div(b * c * h * w)
-    
-    def transfer(self, content_path, style_path, steps=300, style_weight=1e5, content_weight=1):
-        """执行风格迁移"""
+
+    def transfer(self, content_path, style_path, steps=300, style_weight=1e5, content_weight=1,
+                 log_dir=None):
+        """执行风格迁移
+
+        Args:
+            log_dir: TensorBoard 日志目录（可选）
+        """
+        if log_dir:
+            try:
+                from torch.utils.tensorboard import SummaryWriter
+                writer = SummaryWriter(log_dir=log_dir)
+            except ImportError:
+                print("Warning: tensorboard not installed, skipping logging")
+                log_dir = None
+
         print(f'开始风格迁移 - 设备: {self.device}')
         start_time = time.time()
         
@@ -57,17 +61,12 @@ class StyleTransferOptimized:
         # 提取特征函数
         def get_features(x):
             x = normalize(x)
-            features = []
-            for i, layer in enumerate(self.cnn):
-                x = layer(x)
-                if i in [0, 5, 10, 19, 28]:  # conv1_1, conv2_1, conv3_1, conv4_1, conv5_1
-                    features.append(x)
-            return features
+            return self.cnn(x)
         
         # 计算目标特征
         content_features = get_features(content)
         style_features = get_features(style)
-        style_grams = [self.gram_matrix(f) for f in style_features]
+        style_grams = [gram_matrix(f) for f in style_features]
         
         # 优化器
         optimizer = optim.LBFGS([target])
@@ -88,7 +87,7 @@ class StyleTransferOptimized:
                 # 风格损失
                 style_loss = 0
                 for i in range(5):
-                    target_gram = self.gram_matrix(target_features[i])
+                    target_gram = gram_matrix(target_features[i])
                     style_loss += nn.functional.mse_loss(target_gram, style_grams[i]) / 4 ** i
                 
                 total_loss = content_weight * content_loss + style_weight * style_loss
@@ -99,7 +98,11 @@ class StyleTransferOptimized:
                     print(f'步骤 {step[0]:3d}: 内容损失={content_loss.item():6.2f} '
                           f'风格损失={style_loss.item():6.2f} '
                           f'总损失={total_loss.item():6.2f}')
-                
+                    if log_dir:
+                        writer.add_scalar('loss/total', total_loss.item(), step[0])
+                        writer.add_scalar('loss/content', content_loss.item(), step[0])
+                        writer.add_scalar('loss/style', style_loss.item(), step[0])
+
                 return total_loss
             
             optimizer.step(closure)

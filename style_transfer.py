@@ -8,6 +8,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import copy
 import time
+from utils import gram_matrix
+from style_transfer_model import ContentLoss, StyleLoss, Normalization
 
 class StyleTransfer:
     def __init__(self, device='cuda' if torch.cuda.is_available() else 'cpu'):
@@ -46,20 +48,13 @@ class StyleTransfer:
         image.save(path)
         print(f'图像已保存到: {path}')
     
-    def gram_matrix(self, input):
-        """计算Gram矩阵"""
-        b, c, h, w = input.size()
-        features = input.view(b * c, h * w)
-        G = torch.mm(features, features.t())
-        return G.div(b * c * h * w)
-    
     def get_style_model_and_losses(self, cnn, normalization_mean, normalization_std,
                                    style_img, content_img):
         """构建风格迁移模型和损失函数"""
         cnn = copy.deepcopy(cnn)
         
         # 归一化层
-        normalization = Normalization(normalization_std, normalization_mean).to(self.device)
+        normalization = Normalization(normalization_mean, normalization_std).to(self.device)
         
         content_losses = []
         style_losses = []
@@ -91,7 +86,7 @@ class StyleTransfer:
             
             if name in self.style_layers:
                 target_feature = model(style_img).detach()
-                target_gram = self.gram_matrix(target_feature)
+                target_gram = gram_matrix(target_feature)
                 style_loss = StyleLoss(target_gram)
                 model.add_module(f"style_loss_{i}", style_loss)
                 style_losses.append(style_loss)
@@ -99,10 +94,11 @@ class StyleTransfer:
         return model, style_losses, content_losses
     
     def transfer(self, content_path, style_path, num_steps=300,
-                 style_weight=100000, content_weight=1, optimizer='LBFGS'):
+                 style_weight=100000, content_weight=1, optimizer='LBFGS',
+                 log_dir=None):
         """
         执行风格迁移
-        
+
         Args:
             content_path: 内容图像路径
             style_path: 风格图像路径
@@ -110,7 +106,16 @@ class StyleTransfer:
             style_weight: 风格权重
             content_weight: 内容权重
             optimizer: 优化器类型 ('LBFGS' 或 'Adam')
+            log_dir: TensorBoard 日志目录（可选）
         """
+        if log_dir:
+            try:
+                from torch.utils.tensorboard import SummaryWriter
+                writer = SummaryWriter(log_dir=log_dir)
+            except ImportError:
+                print("Warning: tensorboard not installed, skipping logging")
+                log_dir = None
+
         print('开始风格迁移...')
         start_time = time.time()
         
@@ -173,6 +178,10 @@ class StyleTransfer:
                     print(f'步骤 {run[0]:3d}: 风格损失={style_score.item():6.2f} '
                           f'内容损失={content_score.item():6.2f} '
                           f'总损失={loss.item():6.2f}')
+                    if log_dir:
+                        writer.add_scalar('loss/total', loss.item(), run[0])
+                        writer.add_scalar('loss/style', style_score.item(), run[0])
+                        writer.add_scalar('loss/content', content_score.item(), run[0])
         else:
             # LBFGS优化器循环
             while run[0] <= num_steps:
@@ -202,7 +211,11 @@ class StyleTransfer:
                         print(f'步骤 {run[0]:3d}: 风格损失={style_score.item():6.2f} '
                               f'内容损失={content_score.item():6.2f} '
                               f'总损失={loss.item():6.2f}')
-                    
+                        if log_dir:
+                            writer.add_scalar('loss/total', loss.item(), run[0])
+                            writer.add_scalar('loss/style', style_score.item(), run[0])
+                            writer.add_scalar('loss/content', content_score.item(), run[0])
+
                     return loss
                 
                 optimizer.step(closure)
@@ -239,48 +252,6 @@ class StyleTransfer:
         
         plt.tight_layout()
         plt.show()
-
-
-# 辅助类
-class ContentLoss(nn.Module):
-    def __init__(self, target):
-        super(ContentLoss, self).__init__()
-        self.target = target.detach()
-        self.loss_fn = nn.MSELoss()
-        self.loss = 0
-        
-    def forward(self, input):
-        self.loss = self.loss_fn(input, self.target)
-        return input
-
-
-class StyleLoss(nn.Module):
-    def __init__(self, target_feature):
-        super(StyleLoss, self).__init__()
-        self.target = target_feature.detach()
-        self.loss_fn = nn.MSELoss()
-        self.loss = 0
-        
-    def forward(self, input):
-        G = self.gram_matrix(input)
-        self.loss = self.loss_fn(G, self.target)
-        return input
-    
-    def gram_matrix(self, input):
-        b, c, h, w = input.size()
-        features = input.view(b * c, h * w)
-        G = torch.mm(features, features.t())
-        return G.div(b * c * h * w)
-
-
-class Normalization(nn.Module):
-    def __init__(self, mean, std):
-        super(Normalization, self).__init__()
-        self.mean = torch.tensor(mean, device=torch.device('cpu')).clone().detach().view(-1, 1, 1)
-        self.std = torch.tensor(std, device=torch.device('cpu')).clone().detach().view(-1, 1, 1)
-        
-    def forward(self, img):
-        return (img - self.mean.to(img.device)) / self.std.to(img.device)
 
 
 def main():

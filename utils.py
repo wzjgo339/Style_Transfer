@@ -4,6 +4,22 @@ from PIL import Image
 import matplotlib.pyplot as plt
 import numpy as np
 
+def gram_matrix(x):
+    """Computes the Gram matrix for style loss.
+
+    Args:
+        x: Input tensor of shape (batch, channels, height, width)
+
+    Returns:
+        Gram matrix of shape (batch*channels, batch*channels)
+        normalized by batch*channels*height*width
+    """
+    b, c, h, w = x.size()
+    features = x.view(b * c, h * w)
+    G = torch.mm(features, features.t())
+    return G.div(b * c * h * w)
+
+
 def load_image(image_path, max_size=512):
     """加载并预处理图像"""
     image = Image.open(image_path).convert('RGB')
