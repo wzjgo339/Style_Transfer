@@ -20,3 +20,6 @@ __pycache__/
 
 # Claude Code
 .claude/
+
+# Local venv (style-transfer generation env)
+_styvenv/
